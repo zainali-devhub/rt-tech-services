@@ -4,7 +4,12 @@ import { requireAdminApi } from "@/lib/cms/auth"
 import { deleteCmsEnquiry, updateCmsEnquiryStatus } from "@/lib/cms/db"
 import type { EnquiryStatus } from "@/lib/cms/types"
 
-const validStatuses = new Set<EnquiryStatus>(["new", "reviewed", "archived"])
+const validStatuses = new Set<EnquiryStatus>([
+  "new",
+  "reviewed",
+  "quoted",
+  "archived",
+])
 
 export async function PATCH(
   request: Request,
@@ -18,16 +23,16 @@ export async function PATCH(
     const body = (await request.json()) as { status?: string }
     const status = body.status as EnquiryStatus
     if (!validStatuses.has(status)) {
-      return NextResponse.json({ error: "Invalid enquiry status." }, { status: 400 })
+      return NextResponse.json({ error: "Invalid lead status." }, { status: 400 })
     }
     const ok = await updateCmsEnquiryStatus(id, status)
     if (!ok) {
-      return NextResponse.json({ error: "Enquiry not found." }, { status: 404 })
+      return NextResponse.json({ error: "Lead not found." }, { status: 404 })
     }
     return NextResponse.json({ ok: true })
   } catch (err) {
     return NextResponse.json(
-      { error: err instanceof Error ? err.message : "Failed to update enquiry." },
+      { error: err instanceof Error ? err.message : "Failed to update lead." },
       { status: 500 }
     )
   }
@@ -44,12 +49,12 @@ export async function DELETE(
   try {
     const ok = await deleteCmsEnquiry(id)
     if (!ok) {
-      return NextResponse.json({ error: "Enquiry not found." }, { status: 404 })
+      return NextResponse.json({ error: "Lead not found." }, { status: 404 })
     }
     return NextResponse.json({ ok: true })
   } catch (err) {
     return NextResponse.json(
-      { error: err instanceof Error ? err.message : "Failed to delete enquiry." },
+      { error: err instanceof Error ? err.message : "Failed to delete lead." },
       { status: 500 }
     )
   }
