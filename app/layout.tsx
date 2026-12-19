@@ -1,29 +1,68 @@
-import { Geist, Geist_Mono, Inter } from "next/font/google"
+import type { Metadata } from "next"
+import { JetBrains_Mono, Outfit } from "next/font/google"
+
+import { SiteFooter } from "@/components/layout/site-footer"
+import { SiteHeader } from "@/components/layout/site-header"
+import { ThemeProvider } from "@/components/theme-provider"
+import { getCmsSnapshot } from "@/lib/cms/db"
+import { cn } from "@/lib/utils"
 
 import "./globals.css"
-import { ThemeProvider } from "@/components/theme-provider"
-import { cn } from "@/lib/utils";
 
-const inter = Inter({subsets:['latin'],variable:'--font-sans'})
+export const revalidate = 3600
 
-const fontMono = Geist_Mono({
+const fontOutfit = Outfit({
   subsets: ["latin"],
-  variable: "--font-mono",
+  weight: ["400", "500", "600", "700", "800"],
+  variable: "--font-sans",
+  display: "swap",
 })
 
-export default function RootLayout({
+const fontMono = JetBrains_Mono({
+  subsets: ["latin"],
+  weight: ["400", "500", "600"],
+  variable: "--font-mono",
+  display: "swap",
+})
+
+export async function generateMetadata(): Promise<Metadata> {
+  const { settings } = await getCmsSnapshot()
+  return {
+    title: {
+      default: `${settings.name} | IT Consultancy, Software & Hardware Supply`,
+      template: `%s | ${settings.name}`,
+    },
+    description: settings.description,
+    keywords: [
+      "London IT Consultancy",
+      "Software Services UK",
+      "Computer Hardware Wholesale UK",
+      "Enterprise IT Support London",
+      "Peripherals and Software Supply",
+      settings.name,
+    ],
+  }
+}
+
+export default async function RootLayout({
   children,
 }: Readonly<{
   children: React.ReactNode
 }>) {
+  const { settings, pages } = await getCmsSnapshot()
+
   return (
     <html
       lang="en"
       suppressHydrationWarning
-      className={cn("antialiased", fontMono.variable, "font-sans", inter.variable)}
+      className={cn("font-sans antialiased", fontOutfit.variable, fontMono.variable)}
     >
-      <body>
-        <ThemeProvider>{children}</ThemeProvider>
+      <body className="flex min-h-svh flex-col bg-background text-foreground selection:bg-cyber/25 selection:text-foreground">
+        <ThemeProvider defaultTheme="light">
+          <SiteHeader settings={settings} pages={pages} />
+          <div className="flex-1">{children}</div>
+          <SiteFooter settings={settings} pages={pages} />
+        </ThemeProvider>
       </body>
     </html>
   )
