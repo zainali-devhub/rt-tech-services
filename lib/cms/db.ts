@@ -14,11 +14,6 @@ import {
   defaultCmsSections,
   defaultCmsSettings,
 } from "@/lib/cms/defaults"
-import {
-  isCustomSmtpConfigured,
-  isEnvSmtpConfigured,
-  sendEnquiryViaSmtp,
-} from "@/lib/cms/enquiries"
 import { getCmsSiteId } from "@/lib/cms/site"
 import type {
   CmsEnquiryRecord,
@@ -28,6 +23,7 @@ import type {
   CmsSiteSettings,
   CmsSnapshot,
   EnquiryStatus,
+  PaginatedEnquiriesResult,
 } from "@/lib/cms/types"
 
 const CMS_CACHE_TAG = "cms-snapshot"
@@ -123,15 +119,16 @@ async function ensureSharedTables(): Promise<void> {
           summary_text TEXT NOT NULL DEFAULT '',
           payload JSONB NOT NULL DEFAULT '{}'::jsonb,
           status TEXT NOT NULL DEFAULT 'new',
-          email_sent BOOLEAN NOT NULL DEFAULT FALSE,
-          email_recipient TEXT NOT NULL DEFAULT '',
-          email_error TEXT NOT NULL DEFAULT '',
           created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
         )
       `
       await sql`
         CREATE INDEX IF NOT EXISTS idx_site_cms_enquiries_site_created
         ON site_cms_enquiries (site_id, created_at DESC)
+      `
+      await sql`
+        CREATE INDEX IF NOT EXISTS idx_site_cms_enquiries_site_status
+        ON site_cms_enquiries (site_id, status, created_at DESC)
       `
     })().catch((err) => {
       schemaInitPromise = null
@@ -214,49 +211,22 @@ export function buildDefaultSnapshot(): CmsSnapshot {
       dbConnected: false,
       cloudinaryConfigured: isCloudinaryConfigured(),
       authConfigured: isAuthConfigured(),
-      envSmtpConfigured: isEnvSmtpConfigured(),
-      customSmtpConfigured: false,
     },
   }
 }
 
-function sanitizeSettingsForPublic(settings: CmsSiteSettings): CmsSiteSettings {
+function sanitizeSettings(settings: CmsSiteSettings): CmsSiteSettings {
   return {
     ...settings,
     contact: {
-      phone: settings.contact.phone,
-      email: settings.contact.email,
-      hours: settings.contact.hours,
-      enquiryRecipientEmail: settings.contact.enquiryRecipientEmail,
-      enquiryCcEmail: settings.contact.enquiryCcEmail,
+      phone: settings.contact.phone ?? "",
+      email: settings.contact.email ?? "",
+      hours: settings.contact.hours ?? "",
     },
   }
 }
 
-function sanitizeSettingsForAdmin(settings: CmsSiteSettings): CmsSiteSettings {
-  const rawSmtp = settings.contact.customSmtp
-  return {
-    ...settings,
-    contact: {
-      ...settings.contact,
-      customSmtp: rawSmtp
-        ? {
-            enabled: Boolean(rawSmtp.enabled),
-            host: rawSmtp.host ?? "",
-            port: Number(rawSmtp.port) || 587,
-            secure: Boolean(rawSmtp.secure),
-            user: rawSmtp.user ?? "",
-            pass: "",
-            hasPassword: Boolean(rawSmtp.pass?.trim()),
-            fromEmail: rawSmtp.fromEmail ?? "",
-            fromName: rawSmtp.fromName ?? "",
-          }
-        : undefined,
-    },
-  }
-}
-
-async function fetchSnapshotFromDb(includeAdminSmtp = false): Promise<CmsSnapshot> {
+async function fetchSnapshotFromDb(): Promise<CmsSnapshot> {
   if (!isDatabaseConfigured()) {
     return buildDefaultSnapshot()
   }
@@ -367,13 +337,9 @@ async function fetchSnapshotFromDb(includeAdminSmtp = false): Promise<CmsSnapsho
       }
     })
 
-    const customSmtpConfigured = isCustomSmtpConfigured(settings.contact.customSmtp)
-
     return {
       siteId,
-      settings: includeAdminSmtp
-        ? sanitizeSettingsForAdmin(settings)
-        : sanitizeSettingsForPublic(settings),
+      settings: sanitizeSettings(settings),
       pages,
       sections,
       sectionList,
@@ -382,8 +348,6 @@ async function fetchSnapshotFromDb(includeAdminSmtp = false): Promise<CmsSnapsho
         dbConnected: true,
         cloudinaryConfigured: isCloudinaryConfigured(),
         authConfigured: isAuthConfigured(),
-        envSmtpConfigured: isEnvSmtpConfigured(),
-        customSmtpConfigured,
       },
     }
   } catch (err) {
@@ -393,7 +357,7 @@ async function fetchSnapshotFromDb(includeAdminSmtp = false): Promise<CmsSnapsho
 }
 
 const getCachedSnapshot = unstable_cache(
-  async () => fetchSnapshotFromDb(false),
+  async () => fetchSnapshotFromDb(),
   [`cms-snapshot-v2-${getCmsSiteId()}`],
   {
     tags: [CMS_CACHE_TAG],
@@ -409,44 +373,7 @@ export const getCmsSnapshot = cache(async (): Promise<CmsSnapshot> => {
 })
 
 export async function getAdminCmsSnapshot(): Promise<CmsSnapshot> {
-  return fetchSnapshotFromDb(true)
-}
-
-async function getRawServerSettings(): Promise<CmsSiteSettings> {
-  if (!isDatabaseConfigured()) return cloneDefault(defaultCmsSettings)
-  try {
-    await ensureCmsSchema()
-    const sql = getSql()
-    const siteId = getCmsSiteId()
-    const rows = await sql`
-      SELECT data FROM site_cms_settings WHERE site_id = ${siteId} LIMIT 1
-    `
-    const dbSettings = (rows[0]?.data ?? {}) as Partial<CmsSiteSettings>
-    return {
-      ...cloneDefault(defaultCmsSettings),
-      ...dbSettings,
-      address: {
-        ...cloneDefault(defaultCmsSettings.address),
-        ...(dbSettings.address ?? {}),
-      },
-      contact: {
-        ...cloneDefault(defaultCmsSettings.contact),
-        ...(dbSettings.contact ?? {}),
-      },
-      branding: {
-        ...cloneDefault(defaultCmsSettings.branding),
-        ...(dbSettings.branding ?? {}),
-      },
-      socials: Array.isArray(dbSettings.socials)
-        ? dbSettings.socials
-        : cloneDefault(defaultCmsSettings.socials),
-      footerLinks: Array.isArray(dbSettings.footerLinks)
-        ? dbSettings.footerLinks
-        : cloneDefault(defaultCmsSettings.footerLinks),
-    }
-  } catch {
-    return cloneDefault(defaultCmsSettings)
-  }
+  return fetchSnapshotFromDb()
 }
 
 export function invalidateCmsCache() {
@@ -469,23 +396,6 @@ export async function saveCmsSettings(
     SELECT data FROM site_cms_settings WHERE site_id = ${siteId} LIMIT 1
   `
   const prevData = (existing[0]?.data ?? {}) as Partial<CmsSiteSettings>
-  const prevSmtp = prevData.contact?.customSmtp
-
-  const incomingSmtp = nextSettings.contact.customSmtp
-  const mergedCustomSmtp = incomingSmtp
-    ? {
-        enabled: Boolean(incomingSmtp.enabled),
-        host: incomingSmtp.host?.trim() ?? "",
-        port: Number(incomingSmtp.port) || 587,
-        secure: Boolean(incomingSmtp.secure),
-        user: incomingSmtp.user?.trim() ?? "",
-        pass:
-          incomingSmtp.pass?.trim() ||
-          (incomingSmtp.host?.trim() ? prevSmtp?.pass?.trim() ?? "" : ""),
-        fromEmail: incomingSmtp.fromEmail?.trim() ?? "",
-        fromName: incomingSmtp.fromName?.trim() ?? "",
-      }
-    : prevSmtp
 
   const fullAddress =
     [
@@ -500,8 +410,9 @@ export async function saveCmsSettings(
   const normalized: CmsSiteSettings = {
     ...nextSettings,
     contact: {
-      ...nextSettings.contact,
-      ...(mergedCustomSmtp ? { customSmtp: mergedCustomSmtp } : {}),
+      phone: nextSettings.contact.phone ?? "",
+      email: nextSettings.contact.email ?? "",
+      hours: nextSettings.contact.hours ?? "",
     },
     address: {
       ...nextSettings.address,
@@ -519,7 +430,7 @@ export async function saveCmsSettings(
 
   await cleanupRemovedCloudinaryUrls(prevData, normalized)
   invalidateCmsCache()
-  return sanitizeSettingsForAdmin(normalized)
+  return sanitizeSettings(normalized)
 }
 
 export async function saveCmsPage(page: CmsPageConfig): Promise<CmsPageConfig> {
@@ -748,23 +659,8 @@ export async function createCmsEnquiry(input: {
   id: string
   referenceCode: string
   savedToDb: boolean
-  emailSent: boolean
-  emailRecipient: string
-  emailError: string
 }> {
   const siteId = getCmsSiteId()
-  const serverSettings = await getRawServerSettings()
-  const mailResult = await sendEnquiryViaSmtp({
-    settings: serverSettings,
-    referenceCode: input.referenceCode,
-    customerName: input.customerName,
-    companyName: input.companyName ?? "",
-    customerEmail: input.email,
-    customerPhone: input.phone ?? "",
-    subject: input.subject ?? "",
-    summaryText: input.summaryText,
-  })
-
   const id = `enq-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`
 
   if (!isDatabaseConfigured()) {
@@ -772,9 +668,6 @@ export async function createCmsEnquiry(input: {
       id,
       referenceCode: input.referenceCode,
       savedToDb: false,
-      emailSent: mailResult.sent,
-      emailRecipient: mailResult.recipient,
-      emailError: mailResult.error,
     }
   }
 
@@ -784,8 +677,7 @@ export async function createCmsEnquiry(input: {
     await sql`
       INSERT INTO site_cms_enquiries (
         id, site_id, reference_code, source, customer_name, company_name,
-        email, phone, subject, summary_text, payload, status,
-        email_sent, email_recipient, email_error
+        email, phone, subject, summary_text, payload, status
       )
       VALUES (
         ${id},
@@ -799,50 +691,132 @@ export async function createCmsEnquiry(input: {
         ${input.subject ?? ""},
         ${input.summaryText},
         ${JSON.stringify(input.payload ?? {})}::jsonb,
-        'new',
-        ${mailResult.sent},
-        ${mailResult.recipient},
-        ${mailResult.error}
+        'new'
       )
     `
     return {
       id,
       referenceCode: input.referenceCode,
       savedToDb: true,
-      emailSent: mailResult.sent,
-      emailRecipient: mailResult.recipient,
-      emailError: mailResult.error,
     }
   } catch (err) {
-    console.error("Failed to save enquiry to Neon:", err)
+    console.error("Failed to save enquiry to database:", err)
     return {
       id,
       referenceCode: input.referenceCode,
       savedToDb: false,
-      emailSent: mailResult.sent,
-      emailRecipient: mailResult.recipient,
-      emailError: mailResult.error,
     }
   }
 }
 
-export async function listCmsEnquiries(): Promise<CmsEnquiryRecord[]> {
-  if (!isDatabaseConfigured()) return []
+export async function listCmsEnquiries(params?: {
+  page?: number
+  pageSize?: number
+  status?: EnquiryStatus | "all"
+  search?: string
+}): Promise<PaginatedEnquiriesResult> {
+  const pageSize = Math.min(
+    50,
+    Math.max(5, Math.floor(Number(params?.pageSize) || 10))
+  )
+  const requestedPage = Math.max(1, Math.floor(Number(params?.page) || 1))
+  const rawStatus = params?.status ?? "all"
+  const statusFilter: EnquiryStatus | "all" =
+    rawStatus === "new" ||
+    rawStatus === "reviewed" ||
+    rawStatus === "quoted" ||
+    rawStatus === "archived"
+      ? rawStatus
+      : "all"
+  const searchTrimmed = params?.search?.trim() ?? ""
+  const searchPattern = searchTrimmed ? `%${searchTrimmed}%` : ""
+
+  const emptyCounts: Record<"all" | EnquiryStatus, number> = {
+    all: 0,
+    new: 0,
+    reviewed: 0,
+    quoted: 0,
+    archived: 0,
+  }
+
+  if (!isDatabaseConfigured()) {
+    return {
+      items: [],
+      total: 0,
+      page: 1,
+      pageSize,
+      totalPages: 1,
+      counts: emptyCounts,
+    }
+  }
+
   await ensureCmsSchema()
   const sql = getSql()
   const siteId = getCmsSiteId()
 
-  const rows = await sql`
-    SELECT id, site_id, reference_code, source, customer_name, company_name,
-           email, phone, subject, summary_text, payload, status,
-           email_sent, email_recipient, email_error, created_at
-    FROM site_cms_enquiries
-    WHERE site_id = ${siteId}
-    ORDER BY created_at DESC
-    LIMIT 250
-  `
+  const [statusRows, totalRows] = await Promise.all([
+    sql`
+      SELECT status, COUNT(*)::int AS cnt
+      FROM site_cms_enquiries
+      WHERE site_id = ${siteId}
+      GROUP BY status
+    `,
+    sql`
+      SELECT COUNT(*)::int AS cnt
+      FROM site_cms_enquiries
+      WHERE site_id = ${siteId}
+        AND (${statusFilter}::text = 'all' OR status = ${statusFilter}::text)
+        AND (
+          ${searchPattern}::text = ''
+          OR reference_code ILIKE ${searchPattern}::text
+          OR company_name ILIKE ${searchPattern}::text
+          OR customer_name ILIKE ${searchPattern}::text
+          OR email ILIKE ${searchPattern}::text
+          OR subject ILIKE ${searchPattern}::text
+          OR summary_text ILIKE ${searchPattern}::text
+        )
+    `,
+  ])
 
-  return rows.map((r) => ({
+  const counts: Record<"all" | EnquiryStatus, number> = { ...emptyCounts }
+  for (const row of statusRows) {
+    const cnt = Number(row.cnt ?? 0)
+    const st = String(row.status) as EnquiryStatus
+    counts.all += cnt
+    if (st in counts) {
+      counts[st] = cnt
+    }
+  }
+
+  const total = Number(totalRows[0]?.cnt ?? 0)
+  const totalPages = Math.max(1, Math.ceil(total / pageSize))
+  const page = Math.min(requestedPage, totalPages)
+  const offset = (page - 1) * pageSize
+
+  const rows =
+    total === 0
+      ? []
+      : await sql`
+          SELECT id, site_id, reference_code, source, customer_name, company_name,
+                 email, phone, subject, summary_text, payload, status, created_at
+          FROM site_cms_enquiries
+          WHERE site_id = ${siteId}
+            AND (${statusFilter}::text = 'all' OR status = ${statusFilter}::text)
+            AND (
+              ${searchPattern}::text = ''
+              OR reference_code ILIKE ${searchPattern}::text
+              OR company_name ILIKE ${searchPattern}::text
+              OR customer_name ILIKE ${searchPattern}::text
+              OR email ILIKE ${searchPattern}::text
+              OR subject ILIKE ${searchPattern}::text
+              OR summary_text ILIKE ${searchPattern}::text
+            )
+          ORDER BY created_at DESC
+          LIMIT ${pageSize}
+          OFFSET ${offset}
+        `
+
+  const items: CmsEnquiryRecord[] = rows.map((r) => ({
     id: String(r.id),
     siteId: String(r.site_id),
     referenceCode: String(r.reference_code),
@@ -855,11 +829,17 @@ export async function listCmsEnquiries(): Promise<CmsEnquiryRecord[]> {
     summaryText: String(r.summary_text ?? ""),
     payload: (r.payload ?? {}) as Record<string, unknown>,
     status: (r.status as EnquiryStatus) || "new",
-    emailSent: Boolean(r.email_sent),
-    emailRecipient: String(r.email_recipient ?? ""),
-    emailError: String(r.email_error ?? ""),
     createdAt: new Date(String(r.created_at)).toISOString(),
   }))
+
+  return {
+    items,
+    total,
+    page,
+    pageSize,
+    totalPages,
+    counts,
+  }
 }
 
 export async function updateCmsEnquiryStatus(
@@ -892,24 +872,4 @@ export async function deleteCmsEnquiry(id: string): Promise<boolean> {
     RETURNING id
   `
   return rows.length > 0
-}
-
-export async function testCmsSmtpSend(overrideRecipient?: string) {
-  const serverSettings = await getRawServerSettings()
-  return sendEnquiryViaSmtp({
-    settings: serverSettings,
-    referenceCode: `TEST-${Math.floor(1000 + Math.random() * 9000)}`,
-    customerName: "CMS Admin Verification",
-    companyName: serverSettings.name,
-    customerEmail:
-      overrideRecipient?.trim() ||
-      serverSettings.contact.enquiryRecipientEmail?.trim() ||
-      serverSettings.contact.email?.trim() ||
-      process.env.CMS_ADMIN_EMAIL?.trim() ||
-      "test@example.com",
-    customerPhone: "",
-    subject: "SMTP Configuration Test",
-    summaryText: `This is a live SMTP verification email from ${serverSettings.name} CMS (${getCmsSiteId()}).`,
-    overrideRecipient,
-  })
 }

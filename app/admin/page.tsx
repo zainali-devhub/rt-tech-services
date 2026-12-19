@@ -16,14 +16,16 @@ export default async function AdminPage() {
     getAdminSession(),
     getAdminCmsSnapshot(),
   ])
-  const enquiries = session ? await listCmsEnquiries() : []
+  const initialEnquiriesPage = session
+    ? await listCmsEnquiries({ page: 1, pageSize: 10 })
+    : undefined
 
   return (
     <CmsAdminShell
       initialAuthenticated={Boolean(session)}
       initialEmail={session?.username ?? null}
       initialSnapshot={snapshot}
-      initialEnquiries={enquiries}
+      initialEnquiriesPage={initialEnquiriesPage}
     />
   )
 }

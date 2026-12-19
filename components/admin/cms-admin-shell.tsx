@@ -18,10 +18,8 @@ import {
   Loader2Icon,
   LockIcon,
   LogOutIcon,
-  MailIcon,
   PackageIcon,
   PlusIcon,
-  RefreshCwIcon,
   SaveIcon,
   SearchIcon,
   Settings2Icon,
@@ -32,6 +30,7 @@ import {
 
 import { BulkUploadDrawer } from "@/components/admin/bulk-upload-drawer"
 import { EnquiryDetailDrawer } from "@/components/admin/enquiry-detail-drawer"
+import { LeadsInboxTab } from "@/components/admin/leads-inbox-tab"
 import { MediaPickerField } from "@/components/admin/media-picker-field"
 import { PageMetaDrawer } from "@/components/admin/page-meta-drawer"
 import {
@@ -79,6 +78,7 @@ import type {
   CmsSiteSettings,
   CmsSnapshot,
   EnquiryStatus,
+  PaginatedEnquiriesResult,
   SocialPlatform,
 } from "@/lib/cms/types"
 
@@ -86,7 +86,7 @@ interface CmsAdminShellProps {
   initialAuthenticated: boolean
   initialEmail: string | null
   initialSnapshot: CmsSnapshot
-  initialEnquiries?: CmsEnquiryRecord[]
+  initialEnquiriesPage?: PaginatedEnquiriesResult
 }
 
 const socialPlatformOptions: { value: SocialPlatform; label: string }[] = [
@@ -103,15 +103,24 @@ export function CmsAdminShell({
   initialAuthenticated,
   initialEmail,
   initialSnapshot,
-  initialEnquiries = [],
+  initialEnquiriesPage,
 }: CmsAdminShellProps) {
   const router = useRouter()
   const [authenticated, setAuthenticated] = React.useState(initialAuthenticated)
   const [adminEmail, setAdminEmail] = React.useState(initialEmail ?? "")
   const [snapshot, setSnapshot] = React.useState<CmsSnapshot>(initialSnapshot)
-  const [enquiries, setEnquiries] =
-    React.useState<CmsEnquiryRecord[]>(initialEnquiries)
-  const [loadingEnquiries, setLoadingEnquiries] = React.useState(false)
+  const [leadsCounts, setLeadsCounts] = React.useState<
+    Record<"all" | EnquiryStatus, number>
+  >(
+    initialEnquiriesPage?.counts ?? {
+      all: 0,
+      new: 0,
+      reviewed: 0,
+      quoted: 0,
+      archived: 0,
+    }
+  )
+  const [leadsSyncVersion, setLeadsSyncVersion] = React.useState(0)
   const [viewingEnquiry, setViewingEnquiry] =
     React.useState<CmsEnquiryRecord | null>(null)
   const [enquiryDrawerOpen, setEnquiryDrawerOpen] = React.useState(false)
@@ -152,107 +161,7 @@ export function CmsAdminShell({
   )
   const [savingSettings, setSavingSettings] = React.useState(false)
 
-  const {
-    dbConnected,
-    cloudinaryConfigured,
-    authConfigured,
-    envSmtpConfigured,
-    customSmtpConfigured,
-  } = snapshot.status
-
-  const [testingSmtp, setTestingSmtp] = React.useState(false)
-
-  const newEnquiryCount = enquiries.filter((e) => e.status === "new").length
-
-  const smtpDraft = settingsDraft.contact.customSmtp ?? {
-    enabled: false,
-    host: "",
-    port: 587,
-    secure: false,
-    user: "",
-    pass: "",
-    hasPassword: false,
-    fromEmail: "",
-    fromName: "",
-  }
-
-  function updateCustomSmtp(
-    patch: Partial<NonNullable<CmsSiteSettings["contact"]["customSmtp"]>>
-  ) {
-    setSettingsDraft((prev) => ({
-      ...prev,
-      contact: {
-        ...prev.contact,
-        customSmtp: {
-          ...(prev.contact.customSmtp ?? {
-            enabled: false,
-            host: "",
-            port: 587,
-            secure: false,
-            user: "",
-            pass: "",
-            hasPassword: false,
-            fromEmail: "",
-            fromName: "",
-          }),
-          ...patch,
-        },
-      },
-    }))
-  }
-
-  async function handleTestSmtp() {
-    setTestingSmtp(true)
-    setActionError(null)
-    try {
-      const res = await fetch("/api/cms/enquiries/test", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          toEmail:
-            settingsDraft.contact.enquiryRecipientEmail?.trim() ||
-            settingsDraft.contact.email?.trim() ||
-            undefined,
-        }),
-      })
-      const data = (await res.json()) as {
-        ok?: boolean
-        recipient?: string
-        transportMode?: string
-        error?: string
-      }
-      if (!res.ok || !data.ok) {
-        throw new Error(data.error || "SMTP test email failed.")
-      }
-      setNotice(
-        `Test email sent to ${data.recipient} via ${
-          data.transportMode === "cms-custom-smtp"
-            ? "Custom CMS SMTP"
-            : "Shared .env SMTP"
-        }.`
-      )
-    } catch (err) {
-      setActionError(
-        err instanceof Error ? err.message : "SMTP test email failed."
-      )
-    } finally {
-      setTestingSmtp(false)
-    }
-  }
-
-  async function refreshEnquiries() {
-    setLoadingEnquiries(true)
-    try {
-      const res = await fetch("/api/cms/enquiries", { cache: "no-store" })
-      if (!res.ok) return
-      const payload = (await res.json()) as { enquiries?: CmsEnquiryRecord[] }
-      if (Array.isArray(payload.enquiries)) {
-        setEnquiries(payload.enquiries)
-      }
-    } finally {
-      setLoadingEnquiries(false)
-    }
-  }
+  const { dbConnected, cloudinaryConfigured, authConfigured } = snapshot.status
 
   async function refreshSnapshot() {
     const res = await fetch("/api/cms/snapshot", { cache: "no-store" })
@@ -260,7 +169,7 @@ export function CmsAdminShell({
     const next = (await res.json()) as CmsSnapshot
     setSnapshot(next)
     setSettingsDraft(next.settings)
-    await refreshEnquiries()
+    setLeadsSyncVersion((v) => v + 1)
     router.refresh()
   }
 
@@ -271,13 +180,11 @@ export function CmsAdminShell({
       body: JSON.stringify({ status }),
     })
     if (!res.ok) return
-    setEnquiries((prev) =>
-      prev.map((e) => (e.id === id ? { ...e, status } : e))
-    )
     setViewingEnquiry((prev) =>
       prev && prev.id === id ? { ...prev, status } : prev
     )
-    setNotice(`Enquiry marked as ${status}.`)
+    setLeadsSyncVersion((v) => v + 1)
+    setNotice(`Lead marked as ${status}.`)
   }
 
   async function handleDeleteEnquiry(id: string) {
@@ -285,8 +192,9 @@ export function CmsAdminShell({
       method: "DELETE",
     })
     if (!res.ok) return
-    setEnquiries((prev) => prev.filter((e) => e.id !== id))
-    setNotice("Enquiry removed from inbox.")
+    setViewingEnquiry(null)
+    setLeadsSyncVersion((v) => v + 1)
+    setNotice("Lead removed from portal.")
   }
 
   async function handleLogin(e: React.FormEvent) {
@@ -614,21 +522,6 @@ export function CmsAdminShell({
                     ? "Media CDN Ready"
                     : "Media CDN Off"}
                 </Badge>
-                <Badge
-                  variant={
-                    customSmtpConfigured || envSmtpConfigured
-                      ? "secondary"
-                      : "outline"
-                  }
-                  className="font-mono text-[10px]"
-                >
-                  <MailIcon className="size-3" />
-                  {customSmtpConfigured
-                    ? "Custom SMTP Active"
-                    : envSmtpConfigured
-                      ? "Shared Env SMTP"
-                      : "SMTP Not Set"}
-                </Badge>
                 <Badge variant="outline" className="font-mono text-[10px]">
                   Site ID: {snapshot.siteId}
                 </Badge>
@@ -715,17 +608,17 @@ export function CmsAdminShell({
             <TabsTrigger
               value="enquiries"
               onClick={() => {
-                if (dbConnected && enquiries.length === 0) {
-                  void refreshEnquiries()
+                if (dbConnected) {
+                  setLeadsSyncVersion((v) => v + 1)
                 }
               }}
               className="gap-2 px-4 py-2"
             >
               <InboxIcon className="size-4" />
-              Enquiries ({enquiries.length})
-              {newEnquiryCount > 0 && (
+              Leads &amp; Enquiries ({leadsCounts.all})
+              {leadsCounts.new > 0 && (
                 <Badge variant="default" className="ml-1 h-4 px-1.5 text-[10px]">
-                  {newEnquiryCount} new
+                  {leadsCounts.new} new
                 </Badge>
               )}
             </TabsTrigger>
@@ -1203,190 +1096,6 @@ export function CmsAdminShell({
                       />
                     </div>
 
-                    <div className="flex flex-col gap-3 rounded-xl border border-dashed bg-muted/25 p-4">
-                      <div className="grid gap-3 sm:grid-cols-2">
-                        <div className="flex flex-col gap-1.5">
-                          <Label>Form Notification Email (To:)</Label>
-                          <Input
-                            type="email"
-                            value={
-                              settingsDraft.contact.enquiryRecipientEmail ?? ""
-                            }
-                            onChange={(e) =>
-                              setSettingsDraft({
-                                ...settingsDraft,
-                                contact: {
-                                  ...settingsDraft.contact,
-                                  enquiryRecipientEmail: e.target.value,
-                                },
-                              })
-                            }
-                            placeholder="Same as Trade Email if left blank"
-                          />
-                          <p className="text-[11px] text-muted-foreground">
-                            Enquiries forward here using your Custom SMTP (if
-                            enabled) or automatically via Shared .env SMTP.
-                          </p>
-                        </div>
-                        <div className="flex flex-col gap-1.5">
-                          <Label>CC Backup Notification Email</Label>
-                          <Input
-                            type="email"
-                            value={settingsDraft.contact.enquiryCcEmail ?? ""}
-                            onChange={(e) =>
-                              setSettingsDraft({
-                                ...settingsDraft,
-                                contact: {
-                                  ...settingsDraft.contact,
-                                  enquiryCcEmail: e.target.value,
-                                },
-                              })
-                            }
-                            placeholder="optional-manager@domain.co.uk"
-                          />
-                        </div>
-                      </div>
-
-                      <Separator />
-
-                      <div className="flex flex-wrap items-center justify-between gap-3">
-                        <div>
-                          <p className="text-xs font-semibold text-foreground">
-                            Use Custom SMTP for This Website
-                          </p>
-                          <p className="text-[11px] text-muted-foreground">
-                            {smtpDraft.enabled
-                              ? "Overrides shared .env SMTP with this website's own SMTP server."
-                              : envSmtpConfigured
-                                ? "Currently OFF — automatically using Shared .env SMTP fallback."
-                                : "Currently OFF — add Custom SMTP below or configure Shared .env SMTP."}
-                          </p>
-                        </div>
-                        <div className="flex items-center gap-2">
-                          <Button
-                            type="button"
-                            variant="outline"
-                            size="xs"
-                            disabled={!dbConnected || testingSmtp}
-                            onClick={() => void handleTestSmtp()}
-                          >
-                            {testingSmtp ? (
-                              <Loader2Icon className="size-3 animate-spin" />
-                            ) : (
-                              <MailIcon className="size-3" />
-                            )}
-                            Test Saved SMTP
-                          </Button>
-                          <Switch
-                            checked={smtpDraft.enabled}
-                            onCheckedChange={(checked) =>
-                              updateCustomSmtp({ enabled: checked })
-                            }
-                          />
-                        </div>
-                      </div>
-
-                      {smtpDraft.enabled && (
-                        <div className="grid gap-3 pt-1 sm:grid-cols-2">
-                          <div className="flex flex-col gap-1.5">
-                            <Label className="text-xs">SMTP Host</Label>
-                            <Input
-                              className="h-9 text-xs"
-                              value={smtpDraft.host}
-                              onChange={(e) =>
-                                updateCustomSmtp({ host: e.target.value })
-                              }
-                              placeholder="smtp.gmail.com or mail.domain.co.uk"
-                            />
-                          </div>
-                          <div className="grid grid-cols-2 gap-2">
-                            <div className="flex flex-col gap-1.5">
-                              <Label className="text-xs">Port</Label>
-                              <Input
-                                type="number"
-                                className="h-9 font-mono text-xs"
-                                value={smtpDraft.port}
-                                onChange={(e) => {
-                                  const p = Number(e.target.value) || 587
-                                  updateCustomSmtp({
-                                    port: p,
-                                    secure: p === 465,
-                                  })
-                                }}
-                              />
-                            </div>
-                            <div className="flex flex-col justify-end pb-1.5">
-                              <label className="flex cursor-pointer items-center gap-2 text-xs">
-                                <Switch
-                                  checked={smtpDraft.secure}
-                                  onCheckedChange={(checked) =>
-                                    updateCustomSmtp({ secure: checked })
-                                  }
-                                />
-                                <span>SSL (465)</span>
-                              </label>
-                            </div>
-                          </div>
-                          <div className="flex flex-col gap-1.5">
-                            <Label className="text-xs">SMTP Username</Label>
-                            <Input
-                              className="h-9 text-xs"
-                              value={smtpDraft.user}
-                              onChange={(e) =>
-                                updateCustomSmtp({ user: e.target.value })
-                              }
-                              placeholder="sales@clientdomain.co.uk"
-                            />
-                          </div>
-                          <div className="flex flex-col gap-1.5">
-                            <Label className="text-xs">
-                              SMTP Password / App Password
-                            </Label>
-                            <Input
-                              type="password"
-                              className="h-9 text-xs"
-                              value={smtpDraft.pass ?? ""}
-                              onChange={(e) =>
-                                updateCustomSmtp({ pass: e.target.value })
-                              }
-                              placeholder={
-                                smtpDraft.hasPassword
-                                  ? "Saved (leave blank to keep)"
-                                  : "Enter SMTP password"
-                              }
-                            />
-                          </div>
-                          <div className="flex flex-col gap-1.5">
-                            <Label className="text-xs">
-                              From Email (Optional)
-                            </Label>
-                            <Input
-                              type="email"
-                              className="h-9 text-xs"
-                              value={smtpDraft.fromEmail ?? ""}
-                              onChange={(e) =>
-                                updateCustomSmtp({ fromEmail: e.target.value })
-                              }
-                              placeholder="Defaults to SMTP Username"
-                            />
-                          </div>
-                          <div className="flex flex-col gap-1.5">
-                            <Label className="text-xs">
-                              From Display Name (Optional)
-                            </Label>
-                            <Input
-                              className="h-9 text-xs"
-                              value={smtpDraft.fromName ?? ""}
-                              onChange={(e) =>
-                                updateCustomSmtp({ fromName: e.target.value })
-                              }
-                              placeholder={settingsDraft.name}
-                            />
-                          </div>
-                        </div>
-                      )}
-                    </div>
-
                     <Separator className="my-1" />
 
                     <div className="grid gap-3 sm:grid-cols-2">
@@ -1843,112 +1552,21 @@ export function CmsAdminShell({
             </form>
           </TabsContent>
 
-          {/* TAB 5: CUSTOMER ENQUIRIES & FORM INBOX */}
+          {/* TAB 5: CUSTOMER LEADS & ENQUIRIES */}
           <TabsContent value="enquiries">
-            <Card>
-              <CardHeader className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
-                <div>
-                  <CardTitle>Submitted Form Enquiries ({enquiries.length})</CardTitle>
-                  <CardDescription>
-                    Every consultation scope submitted on this website is stored
-                    in the site database automatically — and sent via Custom SMTP
-                    (if enabled in Settings) or server SMTP fallback.
-                  </CardDescription>
-                </div>
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  disabled={!dbConnected || loadingEnquiries}
-                  onClick={() => void refreshEnquiries()}
-                >
-                  {loadingEnquiries ? (
-                    <Loader2Icon className="size-3.5 animate-spin" />
-                  ) : (
-                    <RefreshCwIcon className="size-3.5" />
-                  )}
-                  Refresh Inbox
-                </Button>
-              </CardHeader>
-
-              <CardContent>
-                {enquiries.length === 0 ? (
-                  <p className="rounded-xl border border-dashed p-6 text-center text-sm text-muted-foreground">
-                    No consultation form submissions recorded yet for{" "}
-                    <span className="font-mono">{snapshot.siteId}</span>.
-                  </p>
-                ) : (
-                  <Table>
-                    <TableHeader>
-                      <TableRow>
-                        <TableHead>Reference</TableHead>
-                        <TableHead>Company / Buyer</TableHead>
-                        <TableHead>Contact</TableHead>
-                        <TableHead>Email Routing</TableHead>
-                        <TableHead>Status</TableHead>
-                        <TableHead className="text-right">Action</TableHead>
-                      </TableRow>
-                    </TableHeader>
-                    <TableBody>
-                      {enquiries.map((item) => (
-                        <TableRow key={item.id}>
-                          <TableCell className="font-mono text-xs font-semibold">
-                            {item.referenceCode}
-                          </TableCell>
-                          <TableCell>
-                            <div className="font-medium text-foreground">
-                              {item.companyName || "Individual Trade Buyer"}
-                            </div>
-                            <div className="text-xs text-muted-foreground">
-                              {item.customerName}
-                            </div>
-                          </TableCell>
-                          <TableCell className="text-xs">
-                            <div>{item.email}</div>
-                            {item.phone && (
-                              <div className="text-muted-foreground">
-                                {item.phone}
-                              </div>
-                            )}
-                          </TableCell>
-                          <TableCell>
-                            <Badge
-                              variant={item.emailSent ? "secondary" : "outline"}
-                              className="font-mono text-[10px]"
-                            >
-                              {item.emailSent ? "Sent via SMTP" : "DB Inbox Only"}
-                            </Badge>
-                          </TableCell>
-                          <TableCell>
-                            <Badge
-                              variant={
-                                item.status === "new" ? "default" : "secondary"
-                              }
-                              className="uppercase"
-                            >
-                              {item.status}
-                            </Badge>
-                          </TableCell>
-                          <TableCell className="text-right">
-                            <Button
-                              type="button"
-                              variant="outline"
-                              size="xs"
-                              onClick={() => {
-                                setViewingEnquiry(item)
-                                setEnquiryDrawerOpen(true)
-                              }}
-                            >
-                              View Brief
-                            </Button>
-                          </TableCell>
-                        </TableRow>
-                      ))}
-                    </TableBody>
-                  </Table>
-                )}
-              </CardContent>
-            </Card>
+            <LeadsInboxTab
+              siteId={snapshot.siteId}
+              dbConnected={dbConnected}
+              initialPage={initialEnquiriesPage}
+              statusSyncVersion={leadsSyncVersion}
+              onCountsChange={setLeadsCounts}
+              onNotice={(msg) => setNotice(msg)}
+              onError={(msg) => setActionError(msg)}
+              onViewEnquiry={(item) => {
+                setViewingEnquiry(item)
+                setEnquiryDrawerOpen(true)
+              }}
+            />
           </TabsContent>
         </Tabs>
       </div>

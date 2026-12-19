@@ -129,7 +129,6 @@ export function ScopeBuilder({ settings, data }: ScopeBuilderProps) {
   const [submitting, setSubmitting] = React.useState(false)
   const [submitMeta, setSubmitMeta] = React.useState<{
     savedToDb: boolean
-    emailSent: boolean
   } | null>(null)
   const [submittedRef, setSubmittedRef] = React.useState<string | null>(null)
   const [copied, setCopied] = React.useState(false)
@@ -227,11 +226,9 @@ export function ScopeBuilder({ settings, data }: ScopeBuilderProps) {
       if (res.ok) {
         const payload = (await res.json()) as {
           savedToDb?: boolean
-          emailSent?: boolean
         }
         setSubmitMeta({
           savedToDb: Boolean(payload.savedToDb),
-          emailSent: Boolean(payload.emailSent),
         })
       } else {
         setSubmitMeta(null)
@@ -289,11 +286,9 @@ export function ScopeBuilder({ settings, data }: ScopeBuilderProps) {
                   <AlertDescription>
                     Prepared for {form.contactName} ({form.email}) ·{" "}
                     {activeName} ({activePostcode}).
-                    {submitMeta?.emailSent
-                      ? " Scope brief saved and forwarded to our advisory desk."
-                      : submitMeta?.savedToDb
-                        ? " Saved securely to our consultation system."
-                        : ""}
+                    {submitMeta?.savedToDb
+                      ? " Saved securely to our consultation portal for review."
+                      : ""}
                   </AlertDescription>
                 </Alert>
 

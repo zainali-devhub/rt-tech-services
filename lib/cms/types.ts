@@ -24,18 +24,6 @@ export interface FooterNavLinkItem {
   visible: boolean
 }
 
-export interface CmsSmtpConfig {
-  enabled: boolean
-  host: string
-  port: number
-  secure: boolean
-  user: string
-  pass?: string
-  hasPassword?: boolean
-  fromEmail?: string
-  fromName?: string
-}
-
 export interface CmsSiteSettings {
   name: string
   shortName: string
@@ -56,9 +44,6 @@ export interface CmsSiteSettings {
     phone: string
     email: string
     hours: string
-    enquiryRecipientEmail?: string
-    enquiryCcEmail?: string
-    customSmtp?: CmsSmtpConfig
   }
   branding: {
     logoLightUrl: string
@@ -99,7 +84,7 @@ export interface CmsProductRecord extends TechCatalogProduct {
   sortOrder: number
 }
 
-export type EnquiryStatus = "new" | "reviewed" | "archived"
+export type EnquiryStatus = "new" | "reviewed" | "quoted" | "archived"
 
 export interface CmsEnquiryRecord {
   id: string
@@ -114,10 +99,16 @@ export interface CmsEnquiryRecord {
   summaryText: string
   payload: Record<string, unknown>
   status: EnquiryStatus
-  emailSent: boolean
-  emailRecipient: string
-  emailError: string
   createdAt: string
+}
+
+export interface PaginatedEnquiriesResult {
+  items: CmsEnquiryRecord[]
+  total: number
+  page: number
+  pageSize: number
+  totalPages: number
+  counts: Record<"all" | EnquiryStatus, number>
 }
 
 export interface CmsSnapshot {
@@ -131,7 +122,5 @@ export interface CmsSnapshot {
     dbConnected: boolean
     cloudinaryConfigured: boolean
     authConfigured: boolean
-    envSmtpConfigured: boolean
-    customSmtpConfigured: boolean
   }
 }

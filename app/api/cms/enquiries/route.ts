@@ -2,17 +2,34 @@ import { NextResponse } from "next/server"
 
 import { requireAdminApi } from "@/lib/cms/auth"
 import { createCmsEnquiry, listCmsEnquiries } from "@/lib/cms/db"
+import type { EnquiryStatus } from "@/lib/cms/types"
 
-export async function GET() {
+export async function GET(request: Request) {
   const auth = await requireAdminApi()
   if (auth.errorResponse) return auth.errorResponse
 
   try {
-    const enquiries = await listCmsEnquiries()
-    return NextResponse.json({ enquiries })
+    const { searchParams } = new URL(request.url)
+    const page = Number(searchParams.get("page") || "1")
+    const pageSize = Number(searchParams.get("pageSize") || "10")
+    const status = (searchParams.get("status") || "all") as
+      | EnquiryStatus
+      | "all"
+    const search = searchParams.get("q") || ""
+
+    const result = await listCmsEnquiries({
+      page,
+      pageSize,
+      status,
+      search,
+    })
+    return NextResponse.json(result)
   } catch (err) {
     return NextResponse.json(
-      { error: err instanceof Error ? err.message : "Failed to load enquiries." },
+      {
+        error:
+          err instanceof Error ? err.message : "Failed to load leads & enquiries.",
+      },
       { status: 500 }
     )
   }

@@ -2,7 +2,6 @@
 
 import * as React from "react"
 import {
-  CheckCircle2Icon,
   CheckIcon,
   CopyIcon,
   MailIcon,
@@ -10,7 +9,6 @@ import {
   Trash2Icon,
 } from "lucide-react"
 
-import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import {
@@ -31,6 +29,31 @@ interface EnquiryDetailDrawerProps {
   onDeleted: (id: string) => Promise<void>
 }
 
+const statusOptions: { value: EnquiryStatus; label: string }[] = [
+  { value: "new", label: "New Lead" },
+  { value: "reviewed", label: "Reviewed" },
+  { value: "quoted", label: "Quoted" },
+  { value: "archived", label: "Archived" },
+]
+
+function formatPayloadKey(key: string): string {
+  return key
+    .replace(/([A-Z])/g, " $1")
+    .replace(/[_-]+/g, " ")
+    .replace(/\b\w/g, (c) => c.toUpperCase())
+    .trim()
+}
+
+function formatPayloadValue(value: unknown): string {
+  if (Array.isArray(value)) {
+    return value.length > 0 ? value.map(String).join(", ") : "—"
+  }
+  if (value === null || value === undefined || value === "") {
+    return "—"
+  }
+  return String(value)
+}
+
 export function EnquiryDetailDrawer({
   enquiry,
   open,
@@ -40,8 +63,18 @@ export function EnquiryDetailDrawer({
 }: EnquiryDetailDrawerProps) {
   const [copied, setCopied] = React.useState(false)
   const [busy, setBusy] = React.useState(false)
+  const [confirmDelete, setConfirmDelete] = React.useState(false)
+
+  React.useEffect(() => {
+    setConfirmDelete(false)
+    setCopied(false)
+  }, [enquiry?.id, open])
 
   if (!enquiry) return null
+
+  const payloadEntries = Object.entries(enquiry.payload ?? {}).filter(
+    ([, v]) => v !== undefined && v !== null && v !== ""
+  )
 
   async function handleCopy() {
     if (!enquiry) return
@@ -55,7 +88,7 @@ export function EnquiryDetailDrawer({
   }
 
   async function handleSetStatus(status: EnquiryStatus) {
-    if (!enquiry) return
+    if (!enquiry || enquiry.status === status) return
     setBusy(true)
     try {
       await onStatusChanged(enquiry.id, status)
@@ -72,6 +105,7 @@ export function EnquiryDetailDrawer({
       onOpenChange(false)
     } finally {
       setBusy(false)
+      setConfirmDelete(false)
     }
   }
 
@@ -87,28 +121,55 @@ export function EnquiryDetailDrawer({
               {enquiry.referenceCode}
             </Badge>
             <Badge
-              variant={enquiry.status === "new" ? "default" : "secondary"}
+              variant={
+                enquiry.status === "new"
+                  ? "default"
+                  : enquiry.status === "quoted"
+                    ? "secondary"
+                    : "outline"
+              }
               className="uppercase"
             >
               {enquiry.status}
             </Badge>
-            <Badge
-              variant={enquiry.emailSent ? "secondary" : "outline"}
-              className="font-mono text-[10px]"
-            >
-              {enquiry.emailSent ? "SMTP Email Sent" : "Stored in DB Inbox"}
+            <Badge variant="secondary" className="font-mono text-[10px]">
+              {enquiry.source}
             </Badge>
           </div>
           <SheetTitle className="pt-1">
             {enquiry.companyName || enquiry.customerName}
           </SheetTitle>
           <SheetDescription>
-            Submitted {new Date(enquiry.createdAt).toLocaleString("en-GB")} via{" "}
-            {enquiry.source}
+            Submitted {new Date(enquiry.createdAt).toLocaleString("en-GB")}
+            {enquiry.subject ? ` · ${enquiry.subject}` : ""}
           </SheetDescription>
         </SheetHeader>
 
         <div className="flex flex-1 flex-col gap-5 overflow-y-auto px-6 py-5">
+          {/* Lead Workflow Status Bar */}
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border bg-muted/20 p-3.5">
+            <span className="font-mono text-xs font-semibold text-muted-foreground uppercase">
+              Lead Stage
+            </span>
+            <div className="flex flex-wrap gap-1.5">
+              {statusOptions.map((opt) => (
+                <Button
+                  key={opt.value}
+                  type="button"
+                  size="xs"
+                  variant={
+                    enquiry.status === opt.value ? "default" : "outline"
+                  }
+                  disabled={busy}
+                  onClick={() => handleSetStatus(opt.value)}
+                >
+                  {opt.label}
+                </Button>
+              ))}
+            </div>
+          </div>
+
+          {/* Buyer Contact Card */}
           <div className="grid gap-3 rounded-xl border bg-muted/30 p-4 text-sm sm:grid-cols-2">
             <div>
               <span className="font-mono text-[10px] text-muted-foreground uppercase">
@@ -149,29 +210,32 @@ export function EnquiryDetailDrawer({
             </div>
           </div>
 
-          {enquiry.emailSent ? (
-            <Alert>
-              <CheckCircle2Icon className="text-primary" />
-              <AlertTitle>Notification Sent via SMTP</AlertTitle>
-              <AlertDescription className="text-xs">
-                Delivered to{" "}
-                <strong className="font-mono">{enquiry.emailRecipient}</strong>
-              </AlertDescription>
-            </Alert>
-          ) : (
-            <Alert>
-              <AlertTitle>SMTP Forwarding Note</AlertTitle>
-              <AlertDescription className="text-xs">
-                {enquiry.emailError ||
-                  "Enquiry stored safely in the database inbox. Set Notification Email in Settings + Custom SMTP (or server SMTP) to auto-email future submissions."}
-              </AlertDescription>
-            </Alert>
+          {/* Structured Payload Fields */}
+          {payloadEntries.length > 0 && (
+            <div className="flex flex-col gap-2">
+              <span className="font-mono text-xs font-semibold text-muted-foreground uppercase">
+                Submitted Parameters
+              </span>
+              <div className="grid gap-2.5 rounded-xl border bg-card p-4 text-xs sm:grid-cols-2">
+                {payloadEntries.map(([key, val]) => (
+                  <div key={key} className="flex flex-col gap-0.5">
+                    <span className="font-mono text-[10px] text-muted-foreground uppercase">
+                      {formatPayloadKey(key)}
+                    </span>
+                    <span className="font-medium text-foreground">
+                      {formatPayloadValue(val)}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
           )}
 
+          {/* Full Enquiry Brief */}
           <div className="flex flex-col gap-2">
             <div className="flex items-center justify-between">
               <span className="font-mono text-xs font-semibold text-muted-foreground uppercase">
-                Full Enquiry Brief
+                Full Lead Brief
               </span>
               <Button
                 type="button"
@@ -199,55 +263,55 @@ export function EnquiryDetailDrawer({
         </div>
 
         <SheetFooter className="flex-row flex-wrap items-center justify-between gap-2 border-t px-6 py-4">
-          <div className="flex flex-wrap gap-2">
-            {enquiry.status !== "reviewed" && (
-              <Button
-                type="button"
-                size="sm"
-                disabled={busy}
-                onClick={() => handleSetStatus("reviewed")}
-              >
-                Mark Reviewed
-              </Button>
-            )}
-            {enquiry.status !== "archived" && (
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            render={
+              <a
+                href={`mailto:${enquiry.email}?subject=${encodeURIComponent(`Re: ${enquiry.referenceCode} — ${enquiry.subject || enquiry.companyName}`)}`}
+              />
+            }
+            nativeButton={false}
+          >
+            <MailIcon className="size-3.5" />
+            Reply in Email App
+          </Button>
+
+          {confirmDelete ? (
+            <div className="flex items-center gap-2">
               <Button
                 type="button"
                 variant="outline"
                 size="sm"
                 disabled={busy}
-                onClick={() => handleSetStatus("archived")}
+                onClick={() => setConfirmDelete(false)}
               >
-                Archive
+                Cancel
               </Button>
-            )}
+              <Button
+                type="button"
+                variant="destructive"
+                size="sm"
+                disabled={busy}
+                onClick={handleDelete}
+              >
+                Confirm Delete
+              </Button>
+            </div>
+          ) : (
             <Button
               type="button"
-              variant="outline"
+              variant="ghost"
               size="sm"
-              render={
-                <a
-                  href={`mailto:${enquiry.email}?subject=${encodeURIComponent(`Re: ${enquiry.referenceCode} — ${enquiry.subject || enquiry.companyName}`)}`}
-                />
-              }
-              nativeButton={false}
+              className="text-destructive hover:text-destructive"
+              disabled={busy}
+              onClick={() => setConfirmDelete(true)}
             >
-              <MailIcon className="size-3.5" />
-              Reply by Email
+              <Trash2Icon className="size-3.5" />
+              Delete Lead
             </Button>
-          </div>
-
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            className="text-destructive hover:text-destructive"
-            disabled={busy}
-            onClick={handleDelete}
-          >
-            <Trash2Icon className="size-3.5" />
-            Delete
-          </Button>
+          )}
         </SheetFooter>
       </SheetContent>
     </Sheet>
